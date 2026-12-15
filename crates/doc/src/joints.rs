@@ -5662,6 +5662,44 @@ mod tests {
         Assembly { joints, links, ..Assembly::default() }
     }
 
+    /// Editing Capture Position writes even a plain distance or angle as text (#32849).
+    /// Only a value that follows a parameter should take away a degree of freedom.
+    #[test]
+    fn captured_joint_literals_keep_the_joint_movable() {
+        let mut doc = Document::default();
+        doc.set_param("gap", "1 mm", Some("mm"), None).unwrap();
+        doc.add_component(Some("Base"), 0).unwrap();
+        doc.add_component(Some("Arm"), 0).unwrap();
+        doc.occurrences[0].grounded = true;
+        let (a, b) = (doc.occurrences[0].id, doc.occurrences[1].id);
+        let id = doc.allocate_id().unwrap();
+        doc.assembly = chain(1, 0.0);
+        let joint = &mut doc.assembly.joints[0];
+        joint.id = id;
+        joint.a.occurrence = a;
+        joint.b.occurrence = b;
+        let (params, _) = doc.param_values();
+        let state = ModelState::default();
+        for (kind, text, expected, free) in [
+            (JointKind::Slider, "gap", 1.0, 0),
+            (JointKind::Slider, "1 mm", 1.0, 1),
+            (JointKind::Revolute, "30 deg", 30_f64.to_radians(), 1),
+            (JointKind::Revolute, "0", 0.0, 1),
+        ] {
+            doc.assembly.joints[0].kind = kind;
+            let capture = crate::CapturedJoint { joint: id, values: vec![0.0], exprs: vec![Some(text.into())] };
+            let resolved = crate::eval_captured_joint(&doc, &params, &capture).unwrap();
+            assert!((resolved.values[0] - expected).abs() < 1e-10, "{text}");
+            let joint = &mut doc.assembly.joints[0];
+            joint.values = resolved.values;
+            joint.exprs.values = resolved.exprs;
+            let solved = solve_holding_with_analysis(&doc, &state, &Held::new(), Analysis::PairFreedom);
+            assert!(solved.errors.is_empty(), "{:?}", solved.errors);
+            assert_eq!(solved.pair_dof[&(a, b)], free, "{text}");
+            assert_eq!(motion_axes(&doc, &state, b, &[]).len(), free, "{text}");
+        }
+    }
+
     /// A linked value moves with the free value its chain starts from, however the chain is
     /// stored; a chain that comes back round on itself, or a link from a value its joint lacks
     /// (hand-edited designs), moves it with nothing.

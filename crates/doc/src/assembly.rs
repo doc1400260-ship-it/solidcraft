@@ -1952,8 +1952,8 @@ pub fn eval_captured_joint(
         && let Some(joint) = doc.assembly.joints.iter().find(|j| j.id == cj.joint)
     {
         let dofs = joint.kind.dofs();
-        for (i, e) in cj.exprs.iter().enumerate().take(dofs.len()) {
-            let Some(e) = e.as_deref() else { continue };
+        for (i, expr) in out.exprs.iter_mut().enumerate().take(dofs.len()) {
+            let Some(e) = expr.as_deref() else { continue };
             let kind = if joint.kind.is_angle(i) { crate::expr::Kind::Angle } else { crate::expr::Kind::Length };
             let v = crate::eval::val(vals, e, kind)?;
             if !v.is_finite() || v.abs() >= 1e9 {
@@ -1965,6 +1965,14 @@ pub fn eval_captured_joint(
             if let Some(slot) = out.values.get_mut(i) {
                 *slot = v;
             }
+            // Capture Position keeps the text as typed. As in joint.drive, only a value
+            // that names a parameter should constrain the live joint (#32849).
+            if crate::expr::references(e).is_empty() {
+                *expr = None;
+            }
+        }
+        while out.exprs.last().is_some_and(Option::is_none) {
+            out.exprs.pop();
         }
     }
     if out.values.iter().any(|v| !v.is_finite() || v.abs() >= 1e9) {
