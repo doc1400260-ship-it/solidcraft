@@ -479,7 +479,15 @@ pub(crate) fn face_slot(b: &solidcraft_doc::ModelBody, shape: &Shape, pts: &[Vec
     if faces > 4000 {
         return None;
     }
-    let surfaces: Vec<(usize, solidcraft_kernel::FaceSurface)> = (0..faces).filter_map(|i| Some((i, face_surface_of(b, i)?))).collect();
+    let mut surfaces = Vec::with_capacity(faces);
+    for i in 0..faces {
+        if solidcraft_kernel::watch::cancelled() {
+            return None;
+        }
+        if let Some(surface) = face_surface_of(b, i) {
+            surfaces.push((i, surface));
+        }
+    }
     let query = std::cell::LazyCell::new(|| solidcraft_kernel::query::Query::of(&b.body));
     // Within a thousandth of the radius, points along an arc are at most 0.09 rad apart: close enough
     // for a whole turn to count as one.
@@ -616,6 +624,9 @@ fn describe_as(s: &Session, st: &solidcraft_doc::ModelState, sel: &Sel, measure:
             // on the triangles of the display mesh, which run inside every curve: a curved
             // face's and a round hole's alike.
             let exact_area = if measure { super::measure_exact::patch_area(&b.body, &m, &patch) } else { None };
+            if solidcraft_kernel::watch::cancelled() {
+                return None;
+            }
             let area = exact_area.unwrap_or(on_mesh);
             let normals: Vec<UnitVec3> = tris.iter().filter_map(|[a, b, c]| (*b - *a).cross(*c - *a).unit()).collect();
             let planar = normals.first().copied().filter(|n0| normals.iter().all(|n| n.dot(*n0) > 1.0 - 1e-6));
@@ -1503,7 +1514,11 @@ pub(super) fn measure_items(
     let st = &cuts.world();
     let mut described = Vec::new();
     for x in &sels {
-        described.push(describe(s, st, x).ok_or_else(|| match (missing_point(st, x), freeform_curve(s, st, x)) {
+        let item = describe(s, st, x);
+        if solidcraft_kernel::watch::cancelled() {
+            return Err(crate::EngineError::Cancelled("measure".into()));
+        }
+        described.push(item.ok_or_else(|| match (missing_point(st, x), freeform_curve(s, st, x)) {
             (Some(why), _) => bad(cmd, why),
             (None, Some(kind)) => bad(cmd, format!("this sketch {kind} can't be measured: its exact length can't be found")),
             (None, None) => match x {
