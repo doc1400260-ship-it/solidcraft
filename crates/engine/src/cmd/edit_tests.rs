@@ -2507,6 +2507,15 @@ fn inspect_gives_the_same_bodies_once_an_earlier_feature_is_built_again_on_openi
     assert_eq!(reopened.model.last_recomputed, 1, "only the round is built again");
     let again: Vec<_> = ["BoxA", "Lone", "BoxB"].map(|f| bodies(&mut reopened, f)).into();
     assert_eq!(again, fresh);
+
+    // The creating reply can span two builds too (#46242). B is new, A is a fresh
+    // record of the same round, and the round itself really did change A.
+    let id = reopened.doc.find_feature("BoxB").unwrap().id;
+    let before = reopened.model.state_before(id);
+    let reply = crate::cmd::features::feature_reply(&mut reopened, id, &before, false).unwrap();
+    assert_eq!(reply["created_bodies"], json!(["B"]));
+    assert_eq!(reply["changed_bodies"], json!([]));
+    assert_eq!(reply["removed_bodies"], json!([]));
 }
 
 /// `timeline.inspect {features}` reads several features at one state of the design (#33000): each

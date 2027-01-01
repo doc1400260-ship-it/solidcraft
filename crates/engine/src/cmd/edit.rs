@@ -2843,7 +2843,7 @@ fn feature_info(s: &Session, f: &Feature, rolled_back: bool) -> Result<FeatureIn
     // compared by content: on a reopened design the two states can come from different builds.
     let changes = r
         .filter(|r| !rolled_back && !f.suppressed && !r.skipped && r.error.is_none())
-        .map(|r| Session::body_changes_read(f.id, &s.model.state_before(f.id), &r.state));
+        .map(|r| Session::body_changes(f.id, &s.model.state_before(f.id), &r.state, false));
     let (created_bodies, changed_bodies, removed_bodies) = match changes {
         Some(c) => (Some(c.created), Some(c.changed), Some(c.removed)),
         None => (None, None, None),
