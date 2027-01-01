@@ -70,26 +70,13 @@ impl Session {
     /// by body name and exact body identity, never a mesh. The creating commands' reply and
     /// `timeline.inspect` both read it. A body is created when `id` made it or its name is new (a
     /// piece a cut left keeps its body's feature), changed when it was there and is not the same
-    /// record, and removed when it is gone. With `existing` (a feature built again by an edit),
-    /// the feature's own bodies count as created only when new, and a B-rep built again equal to
-    /// the one before is unchanged.
+    /// shape, and removed when it is gone. With `existing` (a feature built again by an edit),
+    /// the feature's own bodies count as created only when new. Even a new feature can rebuild
+    /// earlier components, so compare their B-reps by content too (#46242).
     pub(crate) fn body_changes(id: u64, before: &ModelState, after: &ModelState, existing: bool) -> BodyChanges {
-        Self::body_changes_by(id, before, after, existing, existing)
-    }
-
-    /// [`Session::body_changes`] of states that may come from different builds: a B-rep equal to
-    /// the one before is unchanged even when it is another record. `timeline.inspect` reads this,
-    /// since on a reopened design a feature's saved state can hold its own copy of a body an
-    /// earlier feature built again, which is no change of that feature's (#33876).
-    pub(crate) fn body_changes_read(id: u64, before: &ModelState, after: &ModelState) -> BodyChanges {
-        Self::body_changes_by(id, before, after, false, true)
-    }
-
-    /// With `by_content`, a B-rep equal to the one before is unchanged though it is another record.
-    fn body_changes_by(id: u64, before: &ModelState, after: &ModelState, existing: bool, by_content: bool) -> BodyChanges {
         let old: HashMap<&str, &Body> = before.bodies.iter().map(|b| (b.name.as_str(), &b.body)).collect();
         let now: HashSet<&str> = after.bodies.iter().map(|b| b.name.as_str()).collect();
-        let differs = |o: &Body, b: &Body| !o.same(b) && !(by_content && !o.is_mesh() && !b.is_mesh() && o.same_content(b));
+        let differs = |o: &Body, b: &Body| !o.same(b) && (o.is_mesh() || b.is_mesh() || !o.same_content(b));
         BodyChanges {
             created: after
                 .bodies
