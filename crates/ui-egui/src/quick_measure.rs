@@ -14,7 +14,9 @@ use crate::ui_kit::BackingTooltipExt as _;
 use serde_json::{Value, json};
 use solidcraft_engine::Sel;
 use solidcraft_engine::doc::tolerance::DIAMETER_SIGN;
+use solidcraft_engine::kernel::{Stop, watch};
 use solidcraft_ui_text::tr_by_id;
+use std::sync::{Arc, mpsc};
 
 use crate::SolveApp;
 
@@ -26,12 +28,36 @@ const MAX_SUMMED: usize = 200;
 pub struct QuickMeasure {
     /// The selection and design the measurement is for.
     key: Option<Key>,
-    job: Option<std::sync::mpsc::Receiver<Option<Value>>>,
+    job: Option<Job>,
     result: Option<Value>,
     /// The X, Y and Z distances are open (a click on the readout of a distance opens them).
     details: bool,
     /// Where the open X, Y and Z labels in the view were dragged, as the Measure tool's are.
     pub(crate) labels: crate::canvas::MeasureLabels,
+}
+
+struct Measurement {
+    selection: Stop,
+    document: Stop,
+}
+
+impl watch::Watch for Measurement {
+    fn cancelled(&self) -> bool {
+        self.selection.is_stopped() || self.document.is_stopped()
+    }
+
+    fn progress(&self, _: &'static str, _: usize, _: usize) {}
+}
+
+struct Job {
+    stop: Stop,
+    result: mpsc::Receiver<Option<Value>>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop.stop();
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -45,6 +71,17 @@ struct Key {
 }
 
 impl QuickMeasure {
+    /// Hide stale results immediately. A kernel call may finish before observing
+    /// cancellation, so keep its receiver until it exits instead of starting a second one.
+    fn clear(&mut self) -> bool {
+        let job = self.job.take().filter(|job| {
+            job.stop.stop();
+            matches!(job.result.try_recv(), Err(mpsc::TryRecvError::Empty))
+        });
+        *self = Self { job, ..Self::default() };
+        self.job.is_none()
+    }
+
     /// The readout as shown: each line a label and its value.
     pub(crate) fn lines(&self, app: &SolveApp) -> Vec<(String, String)> {
         let Some(r) = &self.result else { return Vec::new() };
@@ -111,7 +148,7 @@ fn measurable(sel: &Sel) -> bool {
 pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     let selection: Vec<Sel> = app.session.selection.iter().filter(|s| measurable(s)).cloned().collect();
     if !wanted(app) || selection.is_empty() || selection.len() != app.session.selection.len() {
-        app.quick_measure = QuickMeasure::default();
+        app.quick_measure.clear();
         return;
     }
     let key = Key {
@@ -122,6 +159,10 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         model_revision: app.session.model_revision(),
     };
     if app.quick_measure.key.as_ref() != Some(&key) {
+        if !app.quick_measure.clear() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+            return;
+        }
         // A cut face is measured once the view has found it ([`crate::cut_face::poll`]): while a
         // preview moves its part, not every frame starts a cut of its own.
         let found = !crate::cut_face::awaited(app, &key.selection);
@@ -129,7 +170,7 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         app.quick_measure = QuickMeasure { job, key: found.then_some(key), ..QuickMeasure::default() };
     }
     if let Some(job) = &app.quick_measure.job {
-        match job.try_recv() {
+        match job.result.try_recv() {
             Ok(result) => {
                 app.quick_measure.result = result;
                 app.quick_measure.job = None;
@@ -141,7 +182,7 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
 }
 
 /// Measure the selection of `key` on a copy of the session, off the window thread.
-fn start(app: &SolveApp, key: &Key) -> Option<std::sync::mpsc::Receiver<Option<Value>>> {
+fn start(app: &SolveApp, key: &Key) -> Option<Job> {
     let mut session = app.session.scratch();
     // A cut face is measured where the section on show cuts, on the parts where they show.
     if key.cuts.is_some() {
@@ -150,9 +191,14 @@ fn start(app: &SolveApp, key: &Key) -> Option<std::sync::mpsc::Receiver<Option<V
         session.drag_preview.clone_from(&app.session.drag_preview);
     }
     let selection = key.selection.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, result) = mpsc::channel();
+    let stop = Stop::new();
+    let task = Arc::new(Measurement { selection: stop.clone(), document: session.stop_token() });
     let measure = move || {
-        let _ = tx.send(measure(&session, &selection));
+        let value = watch::watching(task.clone(), || {
+            task.document.within(|| task.selection.within(|| if watch::cancelled() { None } else { measure(&session, &selection) }))
+        });
+        let _ = tx.send(value);
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -160,7 +206,7 @@ fn start(app: &SolveApp, key: &Key) -> Option<std::sync::mpsc::Receiver<Option<V
     }
     #[cfg(target_arch = "wasm32")]
     measure();
-    Some(rx)
+    Some(Job { stop, result })
 }
 
 /// One or two items as the Measure tool measures them; more, their count and total length (edges
@@ -204,6 +250,9 @@ fn measure(session: &solidcraft_engine::Session, selection: &[Sel]) -> Option<Va
     }
     let mut total = 0.0;
     for sel in selection {
+        if watch::cancelled() {
+            return None;
+        }
         let r = session.measure_items(std::slice::from_ref(sel));
         total += r.get("items").and_then(|items| items.get(0))?["area_mm2"].as_f64()?;
     }
@@ -231,6 +280,9 @@ fn distinct_edges<'a>(session: &solidcraft_engine::Session, selection: &'a [Sel]
     let mut circles: Vec<(Option<&str>, [f64; 3], [f64; 3], f64)> = Vec::new();
     let mut edges = Vec::new();
     for sel in selection {
+        if watch::cancelled() {
+            return None;
+        }
         let r = session.measure_items(std::slice::from_ref(sel));
         let it = r.get("items").and_then(|items| items.get(0))?;
         let length = it["length_mm"].as_f64().or_else(|| it["circumference"].as_f64()).or_else(|| it["arc_length"].as_f64())?;
@@ -482,4 +534,20 @@ pub(crate) fn show(app: &mut SolveApp, ui: &egui::Ui, view: egui::Rect, taken: &
         app.set_status(tr!("measure.quick_copied"), false);
     }
     Some(r)
+}
+
+#[test]
+fn changing_selection_waits_for_the_cancelled_worker_and_discards_its_reply() {
+    let (tx, result) = mpsc::channel();
+    let stop = Stop::new();
+    let document = Stop::new();
+    let task = Arc::new(Measurement { selection: stop.clone(), document: document.clone() });
+    let mut quick = QuickMeasure { job: Some(Job { stop, result }), result: Some(json!(1)), ..QuickMeasure::default() };
+    assert!(!quick.clear());
+    assert!(watch::watching(task, watch::cancelled));
+    assert!(!document.is_stopped());
+    assert!(quick.result.is_none());
+    tx.send(Some(json!(2))).unwrap();
+    assert!(quick.clear());
+    assert!(quick.result.is_none());
 }
