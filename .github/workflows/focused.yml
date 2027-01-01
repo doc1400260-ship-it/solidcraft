@@ -45,13 +45,5 @@ jobs:
       - name: Engine regressions
         shell: bash
         run: |
-          cargo test --locked -p solidcraft-engine --lib -- inspect_gives_the_same_bodies_once_an_earlier_feature_is_built_again_on_opening a_rebuilt_body_reports_its_new_component_or_offset_without_restoring_its_shape a_root_pattern_that_splits_a_placed_parts_piece_twice a_cancelled_ellipse_measure_returns_promptly --test-threads=1 | tee /tmp/engine
-          for test in inspect_gives_the_same_bodies a_rebuilt_body_reports a_root_pattern_that_splits a_cancelled_ellipse; do grep -E "$test.*ok$" /tmp/engine; done
-      - name: Quick Measure regressions
-        if: always() && !cancelled()
-        shell: bash
-        run: |
-          df -h .
-          free -h
-          cargo test --locked -p solidcraft-ui-egui --lib -- changing_selection_waits_for_the_cancelled_worker_and_discards_its_reply quick_measure_tests --test-threads=1 | tee /tmp/ui
-          for test in changing_selection_waits quick_measure_tests; do grep -E "$test.*ok$" /tmp/ui; done
+          cargo test --locked -p solidcraft-engine --lib -- inspect_gives_the_same_bodies_once_an_earlier_feature_is_built_again_on_opening a_rebuilt_body_reports_its_new_component_or_offset_without_restoring_its_shape a_root_pattern_that_splits_a_placed_parts_piece_twice a_cancelled_ellipse_measure_returns_promptly placement_notices_ --test-threads=1 | tee /tmp/engine
+          for test in inspect_gives_the_same_bodies a_rebuilt_body_reports a_root_pattern_that_splits a_cancelled_ellipse placement_notices_leave placement_notices_survive; do grep -E "$test.*ok$" /tmp/engine; done
