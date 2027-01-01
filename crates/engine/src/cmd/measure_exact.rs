@@ -88,6 +88,9 @@ fn flat_patch(body: &Body, patch: &[usize], normal: UnitVec3, point: Vec3) -> Op
     let frame = PlaneFrame::new(normal, point)?;
     let mut total = 0.0;
     for &face in patch {
+        if solidcraft_kernel::watch::cancelled() {
+            return None;
+        }
         match solidcraft_kernel::face_surface(body, face)? {
             FaceSurface::Plane { normal: n, point: p }
                 if n.vec().dot(frame.normal).abs() >= 1.0 - 1e-9 && (p - point).dot(frame.normal).abs() <= tol => {}
@@ -105,6 +108,9 @@ fn flat_face(body: &Body, face: usize, frame: &PlaneFrame, tol: f64) -> Option<f
     for edges in body.topology().face_edge_loops(face)? {
         let mut enclosed = 0.0;
         for (edge, forward) in edges {
+            if solidcraft_kernel::watch::cancelled() {
+                return None;
+            }
             enclosed += edge_sweep(body, edge as usize, forward, frame, tol)?;
         }
         loops.push(enclosed.abs());
@@ -242,7 +248,13 @@ pub(crate) struct Perimeter {
 /// cylinder's side are neither.
 pub(crate) fn patch_perimeter(mesh: &Mesh, patch: &[usize], flat: bool, edge_len: impl Fn(usize) -> f64) -> Option<Perimeter> {
     let edges: Vec<usize> = border_edges(mesh, patch).into_iter().filter(|&edge| mesh.edge_visible(edge)).collect();
-    let lengths: Vec<f64> = edges.iter().map(|&edge| edge_len(edge)).collect();
+    let mut lengths = Vec::with_capacity(edges.len());
+    for &edge in &edges {
+        if solidcraft_kernel::watch::cancelled() {
+            return None;
+        }
+        lengths.push(edge_len(edge));
+    }
     let total: f64 = lengths.iter().sum();
     if !(total > 0.0) {
         return None;
@@ -259,6 +271,9 @@ pub(crate) fn patch_circle(mesh: &Mesh, patch: &[usize], tol: f64, circle: impl 
     let mut found: Option<(Vec3, f64)> = None;
     let mut turn = 0.0;
     for edge in border_edges(mesh, patch).into_iter().filter(|&edge| mesh.edge_visible(edge)) {
+        if solidcraft_kernel::watch::cancelled() {
+            return None;
+        }
         let (center, radius, angle) = circle(edge)?;
         let (c, r) = *found.get_or_insert((center, radius));
         if c.dist(center) > tol || (r - radius).abs() > tol {
@@ -406,6 +421,9 @@ fn surface_faces(body: &Body, patch: &[usize], tol: f64) -> Option<f64> {
     let region = body.exact_bounds().unwrap_or_else(|_| body.outline_bounds());
     let mut total = 0.0;
     for &face in patch {
+        if solidcraft_kernel::watch::cancelled() {
+            return None;
+        }
         if !solidcraft_kernel::same_surface(&first, &solidcraft_kernel::face_surface(body, face)?, tol, &region) {
             return None;
         }
